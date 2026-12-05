@@ -8,6 +8,22 @@ export interface YunxiaoUser {
   name: string;
 }
 
+/** Platform 接口返回的当前用户信息 */
+export interface PlatformUser {
+  id?: string;
+  name?: string;
+  username?: string;
+  email?: string;
+}
+
+/** Platform 接口返回的组织信息 */
+export interface Organization {
+  id: string;
+  name: string;
+  description?: string;
+  defaultRole?: string;
+}
+
 export interface WorkitemStatus {
   id: string;
   name: string;

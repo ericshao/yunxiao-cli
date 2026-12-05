@@ -4,10 +4,12 @@
  */
 
 import inquirer from 'inquirer';
-import { YunxiaoApiClient } from '../lib/yunxiao-client';
-import { YunxiaoConfig } from '../types/yunxiao';
+import { YunxiaoApiClient, YunxiaoApiError } from '../lib/yunxiao-client';
+import { Organization, PlatformUser, YunxiaoConfig } from '../types/yunxiao';
 import { configManager } from './config';
 import { logger } from './logger';
+
+const DEFAULT_BASE_URL = 'https://openapi-rdc.aliyuncs.com/oapi/v1/projex';
 
 /**
  * 获取已认证的 API 客户端
@@ -23,10 +25,76 @@ export async function getAuthenticatedClient(): Promise<YunxiaoApiClient> {
   const config: YunxiaoConfig = {
     organizationId: auth.organization_id,
     accessToken: auth.access_token,
-    baseURL: auth.base_url || 'https://openapi-rdc.aliyuncs.com/oapi/v1/projex',
+    baseURL: auth.base_url || DEFAULT_BASE_URL,
   };
 
   return new YunxiaoApiClient(config);
+}
+
+/**
+ * 校验访问令牌和组织 ID
+ * 使用平台级接口（不依赖具体项目/空间），避免因探测参数不存在而误判登录失败。
+ */
+async function verifyCredentials(
+  client: YunxiaoApiClient,
+  organizationId: string
+): Promise<PlatformUser | undefined> {
+  let user: PlatformUser | undefined;
+
+  try {
+    user = await client.getCurrentUser();
+  } catch (error) {
+    // 旧版/专有部署或权限受限的令牌可能没有平台接口，
+    // 此时退回到项目级探测，避免再次因探测方式而误判登录失败
+    if (error instanceof YunxiaoApiError && (error.status === 403 || error.status === 404)) {
+      logger.verbose('Platform user API is unavailable, falling back to project probe');
+      await client.checkOrganizationAccess();
+      return undefined;
+    }
+    throw error;
+  }
+
+  let organizations: Organization[];
+  try {
+    organizations = await client.listOrganizations({ perPage: 100 });
+  } catch (error) {
+    if (error instanceof YunxiaoApiError && (error.status === 403 || error.status === 404)) {
+      logger.verbose('Organization list API is unavailable, skipping organization check');
+      return user;
+    }
+    throw error;
+  }
+
+  const target = organizationId.trim().toLowerCase();
+  if (
+    organizations.length > 0 &&
+    !organizations.some((org) => String(org.id).toLowerCase() === target)
+  ) {
+    const available = organizations.map((org) => `${org.name} (${org.id})`).join(', ');
+    throw new Error(
+      `Organization "${organizationId}" is not accessible with this token. Available organizations: ${available}`
+    );
+  }
+
+  return user;
+}
+
+/**
+ * 将校验阶段的错误转换为可读的提示
+ */
+function describeLoginError(error: unknown): string {
+  if (error instanceof YunxiaoApiError) {
+    if (error.status === 401) {
+      return 'Access Token is invalid or expired (401). Generate a new personal access token in Yunxiao and try again.';
+    }
+    if (error.status === 400 || error.status === 403 || error.status === 404) {
+      return `Organization is not accessible with this token (${error.status}): ${error.message}`;
+    }
+  }
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
 }
 
 /**
@@ -40,6 +108,7 @@ export async function login(): Promise<void> {
       type: 'input',
       name: 'organizationId',
       message: 'Organization ID:',
+      filter: (input: string) => (input || '').trim(),
       validate: (input: string) => {
         if (!input || input.trim().length === 0) {
           return 'Organization ID is required';
@@ -52,6 +121,7 @@ export async function login(): Promise<void> {
       name: 'accessToken',
       message: 'Access Token:',
       mask: '*',
+      filter: (input: string) => (input || '').trim(),
       validate: (input: string) => {
         if (!input || input.trim().length === 0) {
           return 'Access Token is required';
@@ -63,44 +133,38 @@ export async function login(): Promise<void> {
       type: 'input',
       name: 'baseURL',
       message: 'API Base URL:',
-      default: 'https://openapi-rdc.aliyuncs.com/oapi/v1/projex',
+      default: DEFAULT_BASE_URL,
+      filter: (input: string) => ((input || '').trim() || DEFAULT_BASE_URL).replace(/\/+$/, ''),
     },
   ]);
 
-  // 验证凭证
   logger.verbose('Verifying credentials...');
+  const client = new YunxiaoApiClient({
+    organizationId: answers.organizationId,
+    accessToken: answers.accessToken,
+    baseURL: answers.baseURL,
+  });
+
+  let user: PlatformUser | undefined;
   try {
-    const client = new YunxiaoApiClient({
-      organizationId: answers.organizationId,
-      accessToken: answers.accessToken,
-      baseURL: answers.baseURL,
-    });
-
-    // 尝试一个简单的 API 调用来验证凭证
-    await client.searchWorkitems({
-      spaceId: 'test',
-      category: 'Task',
-      page: 1,
-      perPage: 1,
-    });
-
-    // 保存认证信息
-    configManager.setAuth({
-      access_token: answers.accessToken,
-      organization_id: answers.organizationId,
-      base_url: answers.baseURL,
-    });
-
-    logger.success('Authentication successful');
-    logger.item('Organization ID', answers.organizationId);
-    logger.item('Config file', configManager.getConfigPath());
+    user = await verifyCredentials(client, answers.organizationId);
   } catch (error) {
-    logger.error('Authentication failed');
-    if (error instanceof Error) {
-      logger.error(error.message);
-    }
-    throw error;
+    throw new Error(describeLoginError(error));
   }
+
+  // 保存认证信息
+  configManager.setAuth({
+    access_token: answers.accessToken,
+    organization_id: answers.organizationId,
+    base_url: answers.baseURL,
+  });
+
+  logger.success('Authentication successful');
+  if (user?.name) {
+    logger.item('Authenticated as', user.name);
+  }
+  logger.item('Organization ID', answers.organizationId);
+  logger.item('Config file', configManager.getConfigPath());
 }
 
 /**

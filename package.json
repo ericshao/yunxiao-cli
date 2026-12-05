@@ -1,5 +1,5 @@
 {
-  "name": "yunxiao-cli",
+  "name": "@c2cloud-ai/yunxiao-cli",
   "version": "0.3.0",
   "description": "Aliyun Yunxiao (云效) command-line tool for workitem, comment, config and pipeline management",
   "keywords": [

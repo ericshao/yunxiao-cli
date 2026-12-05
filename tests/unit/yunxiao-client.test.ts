@@ -179,3 +179,64 @@ describe('YunxiaoApiClient pipeline job APIs', () => {
     );
   });
 });
+
+describe('YunxiaoApiClient platform APIs', () => {
+  const fetchMock = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    global.fetch = fetchMock as unknown as typeof fetch;
+  });
+
+  it('derives the platform base URL from the projex base URL', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: 'user-1', name: 'Alice' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+
+    const client = new YunxiaoApiClient(config);
+
+    await expect(client.getCurrentUser()).resolves.toEqual({ id: 'user-1', name: 'Alice' });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://example.aliyun.com/oapi/v1/platform/user',
+      expect.objectContaining({
+        headers: expect.objectContaining({ 'x-yunxiao-token': 'token-1' }),
+      })
+    );
+  });
+
+  it('reads organizations from either an array or a data-wrapped response', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [{ id: 'org-1', name: 'Acme' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+
+    const client = new YunxiaoApiClient(config);
+
+    await expect(client.listOrganizations()).resolves.toEqual([{ id: 'org-1', name: 'Acme' }]);
+  });
+
+  it('throws YunxiaoApiError with the HTTP status and readable message', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ errorCode: '400', errorMessage: '项目不存在或已经彻底删除' }), {
+        status: 400,
+        statusText: 'Bad Request',
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+
+    const client = new YunxiaoApiClient(config);
+
+    await expect(
+      client.searchWorkitems({ spaceId: 'missing', category: 'Task', page: 1, perPage: 1 })
+    ).rejects.toMatchObject({
+      name: 'YunxiaoApiError',
+      status: 400,
+      message: expect.stringContaining('项目不存在或已经彻底删除'),
+    });
+  });
+});

@@ -56,6 +56,8 @@ Subcommand files follow the pattern of defining options, validating inputs, call
 
 - Workitem and comment APIs use the `/projex` base path.
 - Pipeline APIs use the `/flow` base path, derived by `getFlowBaseURL()` which replaces `/projex` with `/flow`.
+- Organization/user APIs use the `/platform` base path, derived by `getPlatformBaseURL()`, and do not require an organization ID.
+- Non-2xx responses throw `YunxiaoApiError`, which carries the HTTP `status` for callers to distinguish auth failures (401/403).
 - Pagination metadata is read from response headers (`x-page`, `x-per-page`, `x-total`, `x-total-pages`, `x-next-page`, `x-prev-page`).
 
 Commands should use `getAuthenticatedClient()` from `src/utils/auth.ts` rather than `createYunxiaoClient()`, because it reads credentials from the config store.
@@ -68,7 +70,7 @@ Commands should use `getAuthenticatedClient()` from `src/utils/auth.ts` rather t
 - `defaults.*` including `organization_id`, `project_id`, `space_id`, `output_format`, `editor`
 - `aliases.*` for command aliases (e.g. `wi` -> `workitem`)
 
-`src/utils/auth.ts` provides `getAuthenticatedClient()`, `login()`, `logout()`, and `showAuthStatus()`. If the user is not authenticated, commands should exit with code 1.
+`src/utils/auth.ts` provides `getAuthenticatedClient()`, `login()`, `logout()`, and `showAuthStatus()`. If the user is not authenticated, commands should exit with code 1. `login()` verifies credentials through the platform APIs (`/platform/user`, `/platform/organizations`) so it never depends on an existing project or space; when those are unavailable it falls back to a `projects:search` probe.
 
 ### Output Formatting
 

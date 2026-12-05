@@ -5,6 +5,8 @@
 
 import {
   YunxiaoConfig,
+  PlatformUser,
+  Organization,
   Workitem,
   SearchWorkitemsRequest,
   SearchWorkitemsResponse,
@@ -40,6 +42,48 @@ import {
   AddToPipelineGroupRequest,
 } from '../types/yunxiao';
 
+/**
+ * 云效 API 返回非 2xx 时抛出的错误，保留 HTTP 状态码便于调用方区分
+ * 认证失败（401）、无权限（403）等情况。
+ */
+export class YunxiaoApiError extends Error {
+  readonly status: number;
+  readonly body: string;
+
+  constructor(message: string, status: number, body: string) {
+    super(message);
+    this.name = 'YunxiaoApiError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/**
+ * 从错误响应体中提取可读的错误描述
+ */
+function extractErrorDetail(body: string): string {
+  try {
+    const parsed = JSON.parse(body) as {
+      errorMessage?: string;
+      errorMsg?: string;
+      message?: string;
+      errorCode?: string;
+    };
+    return parsed.errorMessage || parsed.errorMsg || parsed.message || parsed.errorCode || body;
+  } catch {
+    return body;
+  }
+}
+
+async function createApiError(response: Response): Promise<YunxiaoApiError> {
+  const body = await response.text();
+  return new YunxiaoApiError(
+    `Yunxiao API error: ${response.status} ${response.statusText} - ${extractErrorDetail(body)}`,
+    response.status,
+    body
+  );
+}
+
 export class YunxiaoApiClient {
   private config: YunxiaoConfig;
 
@@ -63,10 +107,7 @@ export class YunxiaoApiClient {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Yunxiao API error: ${response.status} ${response.statusText} - ${errorText}`
-      );
+      throw await createApiError(response);
     }
 
     // 某些接口（如删除）可能返回空响应
@@ -91,10 +132,7 @@ export class YunxiaoApiClient {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Yunxiao API error: ${response.status} ${response.statusText} - ${errorText}`
-      );
+      throw await createApiError(response);
     }
 
     const workitems = await response.json();
@@ -220,6 +258,71 @@ export class YunxiaoApiClient {
   }
 
   /**
+   * 获取 Platform API 基础路径
+   * 平台级接口（组织、当前用户）使用 /oapi/v1/platform，且不依赖具体组织
+   */
+  private getPlatformBaseURL(): string {
+    const baseURL = this.config.baseURL.replace(/\/+$/, '');
+    return baseURL.replace(/\/oapi\/v1\/[^/]+$/, '/oapi/v1/platform');
+  }
+
+  private async platformRequest<T>(endpoint: string): Promise<T> {
+    const url = `${this.getPlatformBaseURL()}${endpoint}`;
+
+    const response = await fetch(url, {
+      headers: this.getHeaders(),
+    });
+
+    if (!response.ok) {
+      throw await createApiError(response);
+    }
+
+    return response.json() as Promise<T>;
+  }
+
+  // ============ Platform 组织/用户相关 API ============
+
+  /**
+   * 获取当前登录用户信息
+   * 可用于校验访问令牌是否有效
+   */
+  async getCurrentUser(): Promise<PlatformUser> {
+    return this.platformRequest<PlatformUser>('/user');
+  }
+
+  /**
+   * 获取访问令牌可访问的组织列表
+   */
+  async listOrganizations(
+    params: { page?: number; perPage?: number } = {}
+  ): Promise<Organization[]> {
+    const queryParams = new URLSearchParams();
+    if (params.page) queryParams.set('page', params.page.toString());
+    if (params.perPage) queryParams.set('perPage', params.perPage.toString());
+
+    const queryString = queryParams.toString();
+    const endpoint = `/organizations${queryString ? '?' + queryString : ''}`;
+
+    const result = await this.platformRequest<Organization[] | { data?: Organization[] }>(endpoint);
+    if (Array.isArray(result)) {
+      return result;
+    }
+    return result?.data ?? [];
+  }
+
+  /**
+   * 探测当前组织的可访问性（不依赖具体项目/空间）
+   * 用于平台接口不可用时校验组织 ID 与令牌权限
+   */
+  async checkOrganizationAccess(): Promise<void> {
+    const endpoint = `/organizations/${this.config.organizationId}/projects:search`;
+    await this.request<unknown>(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({ page: 1, perPage: 1 }),
+    });
+  }
+
+  /**
    * Flow API 原始请求（返回 Response 以便提取响应头中的分页信息）
    */
   private async flowRequestRaw(endpoint: string, options: RequestInit = {}): Promise<Response> {
@@ -231,10 +334,7 @@ export class YunxiaoApiClient {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Yunxiao API error: ${response.status} ${response.statusText} - ${errorText}`
-      );
+      throw await createApiError(response);
     }
 
     return response;

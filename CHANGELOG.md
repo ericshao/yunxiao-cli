@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `auth login` no longer fails with "项目不存在或已经彻底删除": credentials are verified via the platform APIs (`/platform/user`, `/platform/organizations`) instead of searching workitems in a non-existent space, with a project-level probe as fallback
+- API errors now report a readable message and preserve the HTTP status via `YunxiaoApiError`
+
 ## [0.3.0] - 2026-06-17
 
 ### Added
